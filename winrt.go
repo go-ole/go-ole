@@ -6,10 +6,8 @@ package ole
 import (
 	"reflect"
 	"syscall"
-	"unicode/utf8"
+	"unicode/utf16"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 var (
@@ -76,11 +74,12 @@ type HString uintptr
 
 // NewHString returns a new HString for Go string.
 func NewHString(s string) (hstring HString, err error) {
-	u16 := windows.StringToUTF16Ptr(s)
-	len := uint32(utf8.RuneCountInString(s))
+	// WindowsCreateString takes the length in UTF-16 code units, which exceeds the rune count
+	// for characters outside the Basic Multilingual Plane.
+	u16 := utf16.Encode([]rune(s + "\x00"))
 	hr, _, _ := procWindowsCreateString.Call(
-		uintptr(unsafe.Pointer(u16)),
-		uintptr(len),
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
 		uintptr(unsafe.Pointer(&hstring)))
 	if hr != 0 {
 		err = NewError(hr)
