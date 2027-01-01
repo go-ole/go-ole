@@ -61,8 +61,9 @@ func getTypeInfo(disp *IDispatch) (tinfo *ITypeInfo, err error) {
 }
 
 func invoke(disp *IDispatch, dispid int32, dispatch int16, params ...interface{}) (result *VARIANT, err error) {
+	const timeLayout = "2006-01-02 15:04:05"
 	var dispparams DISPPARAMS
-	// bstrOut holds one BSTR cell per *string parameter, indexed by parameter
+	// bstrOut holds one BSTR cell per *string or *time.Time, indexed by parameter
 	// position (not rgvarg position, which is reversed). The server stores its
 	// BSTR in the cell; after Invoke returns the text is copied out and the
 	// BSTR is freed, since the caller of Invoke owns every string in rgvarg.
@@ -145,17 +146,17 @@ func invoke(disp *IDispatch, dispid int32, dispatch int16, params ...interface{}
 				vargs[n] = NewVariant(VT_DECIMAL, v.(*big.Int).Int64())
 			case string:
 				vargs[n] = NewVariant(VT_BSTR, int64(uintptr(unsafe.Pointer(SysAllocStringLen(v.(string))))))
-			case *string:
+			case *string, *time.Time:
 				if bstrOut == nil {
 					bstrOut = make([]*uint16, len(params))
 				}
+				if date, ok := vv.(*time.Time); ok && date != nil {
+					bstrOut[i] = (*uint16)(unsafe.Pointer(SysAllocStringLen(date.Format(timeLayout))))
+				}
 				vargs[n] = NewVariant(VT_BSTR|VT_BYREF, int64(uintptr(unsafe.Pointer(&bstrOut[i]))))
 			case time.Time:
-				s := vv.Format("2006-01-02 15:04:05")
+				s := vv.Format(timeLayout)
 				vargs[n] = NewVariant(VT_BSTR, int64(uintptr(unsafe.Pointer(SysAllocStringLen(s)))))
-			case *time.Time:
-				s := vv.Format("2006-01-02 15:04:05")
-				vargs[n] = NewVariant(VT_BSTR|VT_BYREF, int64(uintptr(unsafe.Pointer(&s))))
 			case *IDispatch:
 				vargs[n] = NewVariant(VT_DISPATCH, int64(uintptr(unsafe.Pointer(v.(*IDispatch)))))
 			case **IDispatch:
@@ -213,12 +214,23 @@ func invoke(disp *IDispatch, dispid int32, dispatch int16, params ...interface{}
 			SysFreeString(((*int16)(unsafe.Pointer(uintptr(varg.Val)))))
 		}
 		if varg.VT == (VT_BSTR|VT_BYREF) && bstrOut != nil {
-			if out, ok := params[n].(*string); ok {
-				bstr := bstrOut[n]
+			bstr := bstrOut[n]
+			switch out := params[n].(type) {
+			case *string:
 				*out = LpOleStrToString(bstr)
-				if bstr != nil {
-					SysFreeString((*int16)(unsafe.Pointer(bstr)))
+			case *time.Time:
+				if hr == 0 && out != nil && bstr != nil {
+					s := BstrToString(bstr)
+					// The wire format omits the zone and subsecond precision.
+					// Keep the original time when the server echoes the input.
+					parsed, parseErr := time.ParseInLocation(timeLayout, s, out.Location())
+					if parseErr == nil && s != out.Format(timeLayout) {
+						*out = parsed
+					}
 				}
+			}
+			if bstr != nil {
+				SysFreeString((*int16)(unsafe.Pointer(bstr)))
 			}
 		}
 	}

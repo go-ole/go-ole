@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -17,7 +18,7 @@ import (
 //
 //	VT_BOOL|VT_BYREF  <- 0x0001 (what e.g. zkemkeeper writes; not VARIANT_TRUE)
 //	VT_I4|VT_BYREF    <- 100 + rgvarg index
-//	VT_BSTR|VT_BYREF  <- fresh BSTR "arg<rgvarg index>"
+//	VT_BSTR|VT_BYREF  <- fresh BSTR "arg<rgvarg index>" or a replacement date
 //
 // It lets the out-parameter marshaling in invoke be tested without a
 // registered COM server.
@@ -32,7 +33,25 @@ func fakeInvoke(this, dispIdMember, riid, lcid, wFlags, pDispParams, pVarResult,
 		case VT_I4 | VT_BYREF:
 			*(*int32)(p) = int32(100 + i)
 		case VT_BSTR | VT_BYREF:
-			*(**uint16)(p) = (*uint16)(unsafe.Pointer(SysAllocString(fmt.Sprintf("arg%d", i))))
+			cell := (**uint16)(p)
+			if *cell == nil {
+				*cell = (*uint16)(unsafe.Pointer(SysAllocString(fmt.Sprintf("arg%d", i))))
+				continue
+			}
+			// Check the first UTF-16 unit before reading a BSTR length prefix.
+			// A Go string header would point to packed UTF-8 bytes instead.
+			if i != 1 || **cell != '2' || BstrToString(*cell) != "2024-02-29 23:45:06" {
+				return E_INVALIDARG
+			}
+			if dispIdMember == 2 { // Leave the input untouched.
+				continue
+			}
+			SysFreeString((*int16)(unsafe.Pointer(*cell)))
+			replacement := "2024-03-01 01:02:03"
+			if dispIdMember == 3 {
+				replacement = "not a date"
+			}
+			*cell = (*uint16)(unsafe.Pointer(SysAllocString(replacement)))
 		}
 	}
 	return S_OK
@@ -42,6 +61,29 @@ func newFakeDispatch() *IDispatch {
 	vt := &IDispatchVtbl{Invoke: syscall.NewCallback(fakeInvoke)}
 	obj := &struct{ vtbl *IDispatchVtbl }{vt}
 	return (*IDispatch)(unsafe.Pointer(obj))
+}
+
+func TestInvokeByRefTime(t *testing.T) {
+	loc := time.FixedZone("UTC+05:30", 5*3600+30*60)
+	input := time.Date(2024, time.February, 29, 23, 45, 6, 123456789, loc)
+	disp := newFakeDispatch()
+	for _, tc := range []struct {
+		id   int32
+		want time.Time
+	}{
+		{1, time.Date(2024, time.March, 1, 1, 2, 3, 0, loc)},
+		{2, input}, // An unchanged BSTR must not truncate subsecond precision.
+		{3, input}, // An invalid date must not overwrite the original.
+	} {
+		date := input
+		var label string
+		if _, err := disp.Invoke(tc.id, DISPATCH_METHOD, &date, &label); err != nil {
+			t.Fatalf("Invoke(%d) failed: %v", tc.id, err)
+		}
+		if date != tc.want || label != "arg0" {
+			t.Errorf("Invoke(%d) got (%v, %q), want (%v, %q)", tc.id, date, label, tc.want, "arg0")
+		}
+	}
 }
 
 // The shape of zkemkeeper's SSR_GetUserInfo(machine, id, &name, &password,
