@@ -1,11 +1,47 @@
+//go:build windows
 // +build windows
 
 package ole
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestCoInitializeRepeated(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := CoInitialize(0); err != nil {
+		t.Fatal(err)
+	}
+	defer CoUninitialize()
+
+	// Both calls return S_FALSE from COM and each needs its own CoUninitialize.
+	if err := CoInitialize(0); err != nil {
+		t.Errorf("repeated CoInitialize failed: %v", err)
+	} else {
+		CoUninitialize()
+	}
+	if err := CoInitializeEx(0, COINIT_APARTMENTTHREADED); err != nil {
+		t.Errorf("repeated CoInitializeEx failed: %v", err)
+	} else {
+		CoUninitialize()
+	}
+
+	// The original apartment must still be active.
+	err := CoInitializeEx(0, COINIT_MULTITHREADED)
+	if err == nil {
+		CoUninitialize()
+		t.Fatal("CoInitializeEx unexpectedly changed the apartment model")
+	}
+	if e, ok := err.(*OleError); !ok || e.Code() != uintptr(windows.RPC_E_CHANGED_MODE) {
+		t.Fatalf("CoInitializeEx returned %v, want RPC_E_CHANGED_MODE", err)
+	}
+}
 
 func TestComSetupAndShutDown(t *testing.T) {
 	defer func() {

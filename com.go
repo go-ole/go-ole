@@ -57,7 +57,7 @@ func coInitialize() (err error) {
 	// Suggests that no value should be passed to CoInitialized.
 	// Could just be Call() since the parameter is optional. <-- Needs testing to be sure.
 	hr, _, _ := procCoInitialize.Call(uintptr(0))
-	if hr != 0 {
+	if int32(hr) < 0 {
 		err = NewError(hr)
 	}
 	return
@@ -68,7 +68,7 @@ func coInitializeEx(coinit uint32) (err error) {
 	// http://msdn.microsoft.com/en-us/library/windows/desktop/ms695279(v=vs.85).aspx
 	// Suggests that the first parameter is not only optional but should always be NULL.
 	hr, _, _ := procCoInitializeEx.Call(uintptr(0), uintptr(coinit))
-	if hr != 0 {
+	if int32(hr) < 0 {
 		err = NewError(hr)
 	}
 	return
@@ -105,6 +105,9 @@ func coInitializeSecurity(cAuthSvc int32,
 
 // CoInitialize initializes COM library on current thread.
 //
+// Repeated initialization of the same apartment returns nil (S_FALSE).
+// Balance each successful call with CoUninitialize on the same OS thread.
+//
 // MSDN documentation suggests that this function should not be called. Call
 // CoInitializeEx() instead. The reason has to do with threading and this
 // function is only for single-threaded apartments.
@@ -120,6 +123,9 @@ func CoInitialize(p uintptr) (err error) {
 }
 
 // CoInitializeEx initializes COM library with concurrency model.
+//
+// Repeated initialization with the same concurrency model returns nil (S_FALSE).
+// Balance each successful call with CoUninitialize on the same OS thread.
 func CoInitializeEx(p uintptr, coinit uint32) (err error) {
 	// Avoid any variable not used errors.
 	p = uintptr(0)
