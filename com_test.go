@@ -1,11 +1,57 @@
+//go:build windows
 // +build windows
 
 package ole
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestCoInitializeRepeated(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	checkChangedMode := func(err error) {
+		t.Helper()
+		if err == nil {
+			CoUninitialize()
+			t.Error("unexpectedly changed the apartment model")
+			return
+		}
+		if e, ok := err.(*OleError); !ok || e.Code() != uintptr(windows.RPC_E_CHANGED_MODE) {
+			t.Errorf("got %v, want RPC_E_CHANGED_MODE", err)
+		}
+	}
+
+	if err := CoInitialize(0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both calls return S_FALSE from COM and each needs its own CoUninitialize.
+	if err := CoInitialize(0); err != nil {
+		t.Errorf("repeated CoInitialize failed: %v", err)
+	} else {
+		CoUninitialize()
+	}
+	if err := CoInitializeEx(0, COINIT_APARTMENTTHREADED); err != nil {
+		t.Errorf("repeated CoInitializeEx failed: %v", err)
+	} else {
+		CoUninitialize()
+	}
+
+	// Switching to the MTA must fail until the last STA reference is released.
+	checkChangedMode(CoInitializeEx(0, COINIT_MULTITHREADED))
+	CoUninitialize()
+	if err := CoInitializeEx(0, COINIT_MULTITHREADED); err != nil {
+		t.Fatalf("CoInitializeEx after balanced CoUninitialize calls: %v", err)
+	}
+	defer CoUninitialize()
+	checkChangedMode(CoInitialize(0))
+}
 
 func TestComSetupAndShutDown(t *testing.T) {
 	defer func() {
