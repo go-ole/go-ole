@@ -15,10 +15,21 @@ func TestCoInitializeRepeated(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	checkChangedMode := func(err error) {
+		t.Helper()
+		if err == nil {
+			CoUninitialize()
+			t.Error("unexpectedly changed the apartment model")
+			return
+		}
+		if e, ok := err.(*OleError); !ok || e.Code() != uintptr(windows.RPC_E_CHANGED_MODE) {
+			t.Errorf("got %v, want RPC_E_CHANGED_MODE", err)
+		}
+	}
+
 	if err := CoInitialize(0); err != nil {
 		t.Fatal(err)
 	}
-	defer CoUninitialize()
 
 	// Both calls return S_FALSE from COM and each needs its own CoUninitialize.
 	if err := CoInitialize(0); err != nil {
@@ -32,15 +43,14 @@ func TestCoInitializeRepeated(t *testing.T) {
 		CoUninitialize()
 	}
 
-	// The original apartment must still be active.
-	err := CoInitializeEx(0, COINIT_MULTITHREADED)
-	if err == nil {
-		CoUninitialize()
-		t.Fatal("CoInitializeEx unexpectedly changed the apartment model")
+	// Switching to the MTA must fail until the last STA reference is released.
+	checkChangedMode(CoInitializeEx(0, COINIT_MULTITHREADED))
+	CoUninitialize()
+	if err := CoInitializeEx(0, COINIT_MULTITHREADED); err != nil {
+		t.Fatalf("CoInitializeEx after balanced CoUninitialize calls: %v", err)
 	}
-	if e, ok := err.(*OleError); !ok || e.Code() != uintptr(windows.RPC_E_CHANGED_MODE) {
-		t.Fatalf("CoInitializeEx returned %v, want RPC_E_CHANGED_MODE", err)
-	}
+	defer CoUninitialize()
+	checkChangedMode(CoInitialize(0))
 }
 
 func TestComSetupAndShutDown(t *testing.T) {
