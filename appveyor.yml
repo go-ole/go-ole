@@ -52,9 +52,6 @@ matrix:
 install:
   - go version
   - go env
-  - go get -u golang.org/x/tools/cmd/cover
-  - go get -u golang.org/x/tools/cmd/godoc
-  - go get -u golang.org/x/tools/cmd/stringer
 
 build_script:
   - cd c:\gopath\src\github.com\go-ole\go-ole
